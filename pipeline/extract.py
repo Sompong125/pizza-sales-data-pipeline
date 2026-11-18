@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 
 RAW_FILES = {
-    "orders": "ordersd.csv",
+    "orders": "orders.csv",
     "order_details": "order_details.csv",
     "pizzas": "pizzas.csv",
     "pizza_types": "pizza_types.csv",
