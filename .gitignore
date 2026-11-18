@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Database files created by the pipeline (rebuild by running the pipeline)
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs created by the pipeline
+logs/
+*.log
+
+# Secrets (database passwords, used from stage A7)
+.env
+
+# Editor and OS files
+.vscode/
+.DS_Store
+Thumbs.db

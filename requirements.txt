@@ -1,0 +1,5 @@
+# Pipeline
+pandas
+
+# Notebooks (needed to run .ipynb files in VS Code)
+ipykernel
