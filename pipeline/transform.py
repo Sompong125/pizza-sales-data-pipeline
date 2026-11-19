@@ -13,10 +13,17 @@ def transform_orders(orders):
 
     return orders
 
+def transform_pizzas(pizzas):
+    pizzas = pizzas.copy()
+    pizzas["price_cents"] = (pizzas["price"] * 100).round().astype(int)
+    pizzas = pizzas[["pizza_id", "pizza_type_id", "size", "price_cents"]]
+
+    return pizzas
 
 def transform(tables):
     clean = dict(tables)
     clean["orders"] = transform_orders(tables["orders"])
+    clean["pizzas"] = transform_pizzas(tables["pizzas"])
     return clean
 
 
