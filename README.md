@@ -1,23 +1,29 @@
 # Pizza Sales Data Pipeline
 
-An end-to-end data pipeline that turns a year of raw pizza restaurant sales CSVs into a clean, query-ready database, then uses SQL to answer business questions for the restaurant.
+A data pipeline that loads a year of pizza restaurant sales into a SQLite database, one month at a time, then uses SQL to answer business questions for the restaurant.
 
-> 🚧 **Work in progress.** This is a learning project. See [Project Status](#project-status) for what is done.
+> 🚧 **Work in progress.** This is a learning project. See [Project Status](#project-status).
 
 ## Architecture
 
 ```
-data/raw/*.csv ──► extract ──► transform ──► load ──► SQLite database ──► SQL analysis
-  (4 tables)                   (clean +                (PostgreSQL in
-                                validate)                a later stage)
+data/raw/pizzas.csv, pizza_types.csv ──────────────┐
+                                                    ├─► transform ─► load ─► SQLite (data/pizza.db) ─► SQL analysis
+data/incoming/orders_YYYY-MM.csv (one per month) ──┘                  │
+                                                                      └─ load_log: which months are already loaded
 ```
+
+- **Menu** (`pizza_types`, `pizzas`) is loaded once, the first time.
+- **Orders** arrive as one file per month. Each month is loaded once and recorded in `load_log`.
+- **Re-running is safe:** months already in `load_log` are skipped, so data is never duplicated.
+- **Each month is one transaction:** either the whole month is loaded, or none of it.
 
 ## Tech Stack
 
 - **Python** (pandas) for extract and transform
-- **SQLite** as the first database, **PostgreSQL + Docker** planned
+- **SQLite** as the database, **PostgreSQL + Docker** planned
 - **SQL** for analysis
-- **Git / GitHub** for version control
+- **Git / GitHub** with feature branches and pull requests
 
 ## Project Structure
 
@@ -25,27 +31,65 @@ data/raw/*.csv ──► extract ──► transform ──► load ──► SQ
 pizza-sales-data-pipeline/
 ├── data/
 │   ├── raw/            # original CSV files (never edited)
-│   └── incoming/       # monthly order files for incremental loading
+│   └── incoming/       # monthly order files (created by tools/split_months.py)
 ├── pipeline/
 │   ├── extract.py      # read raw files
 │   ├── transform.py    # clean data
-│   ├── load.py         # write to the database
-│   └── checks.py       # data quality checks
+│   ├── load.py         # load into SQLite month by month
+│   └── checks.py       # data quality checks (planned)
+├── tools/
+│   └── split_months.py # split the yearly orders into monthly files
 ├── sql/
 │   └── schema.sql      # table definitions
 ├── notebooks/
 │   ├── 01_exploration.ipynb
 │   └── 02_analysis.ipynb
-├── run_pipeline.py     # run the whole pipeline with one command
 └── README.md
 ```
 
 ## How to Run
 
+Run all commands from the project root.
+
 ```bash
 pip install -r requirements.txt
-python run_pipeline.py    # coming soon
+
+# 1. Create the monthly order files in data/incoming/
+python tools/split_months.py
+
+# 2. Load everything into data/pizza.db
+python pipeline/load.py
+
+# 3. Run it again: every month is skipped, nothing is duplicated
+python pipeline/load.py
 ```
+
+On Windows, use `py` instead of `python` if `python` does not run.
+
+## Database Schema
+
+```
+orders (order_id PK, order_datetime)
+   ▲
+   │ order_id
+order_details (order_details_id PK, order_id FK, pizza_id FK, quantity)
+   │ pizza_id
+   ▼
+pizzas (pizza_id PK, pizza_type_id FK, size, price_cents)
+   │ pizza_type_id
+   ▼
+pizza_types (pizza_type_id PK, name, category, ingredients)
+
+load_log (file_name PK, loaded_at, row_count)
+```
+
+Design choices:
+
+- **`STRICT` tables:** SQLite rejects values of the wrong type.
+- **Foreign keys are enforced** (`PRAGMA foreign_keys = ON`): an order line cannot point to a pizza or order that does not exist.
+- **`CHECK` rules:** `size` must be S, M, L, XL or XXL; `category` must be one of four; `quantity` and `price_cents` must be greater than 0.
+- **Money is stored in cents** (`price_cents`, an integer) to avoid floating-point rounding errors when adding up revenue.
+- **Dates are stored as text** in `YYYY-MM-DD HH:MM:SS` format, which sorts correctly and works with SQLite date functions.
 
 ## Data Source
 
@@ -60,28 +104,21 @@ One year (2015) of sales from a fictional pizza restaurant, in four tables:
 | `pizzas` | 96 | size and price of each pizza |
 | `pizza_types` | 32 | name, category, ingredients |
 
-```
-order_details.order_id  → orders.order_id
-order_details.pizza_id  → pizzas.pizza_id
-pizzas.pizza_type_id    → pizza_types.pizza_type_id
-```
-
 ## Data Quality Findings
 
 Issues found while exploring the raw data, and how the pipeline handles them:
 
 | Finding | Handling |
 |---|---|
-| `date` and `time` are stored as text | Convert to date/time types |
+| `date` and `time` are stored as text | Combined into one `order_datetime` with an explicit format |
 | `pizza_types.csv` is not UTF-8 (one ingredient shows a broken character) | Read with `cp1252` encoding |
-| 7 days of 2015 have no orders (24–25 Sep, four Mondays in Oct, 25 Dec) | Keep as is; daily averages use the 358 days with orders, not 365 |
-| 5 menu items were never sold | Keep them; "worst seller" queries use `LEFT JOIN` from the menu |
+| Prices are decimals (e.g. 16.75) | Stored as integer cents (1675) |
+| 7 days of 2015 have no orders (24–25 Sep, four Mondays in Oct, 25 Dec) | Kept as is; daily averages use the 358 days with orders, not 365 |
+| 5 menu items were never sold | Kept; "worst seller" queries use `LEFT JOIN` from the menu |
 | Rows ≠ pizzas: 48,620 rows but 49,574 pizzas (some rows have quantity > 1) | Count pizzas with `SUM(quantity)`, not `COUNT(*)` |
 | The dataset page lists "499 records, 25 fields", which does not match the files | Trust the data, not the label |
 
 ## Business Questions
-
-From the Maven Pizza Challenge and the Data Playground:
 
 1. What days and times is the restaurant busiest?
 2. How many pizzas are made during peak periods?
@@ -93,7 +130,18 @@ From the Maven Pizza Challenge and the Data Playground:
 
 **Answers so far**
 
-- **Busiest day:** Friday, about 71 orders per open day. Quietest is Sunday, about 50. (Averages use days the restaurant had orders, so months and weekdays with missing days are compared fairly.)
+- **Busiest day:** Friday, about 71 orders per open day. Quietest is Sunday, about 50.
+- **Best sellers** (pizzas sold in 2015):
+
+  | Pizza | Pizzas sold |
+  |---|---|
+  | The Classic Deluxe Pizza | 2,453 |
+  | The Barbecue Chicken Pizza | 2,432 |
+  | The Hawaiian Pizza | 2,422 |
+  | The Pepperoni Pizza | 2,418 |
+  | The Thai Chicken Pizza | 2,371 |
+
+- **Revenue in 2015:** $817,860.05
 
 ## Project Status
 
@@ -101,16 +149,16 @@ From the Maven Pizza Challenge and the Data Playground:
 
 | Stage | Description | Status |
 |---|---|---|
-| A0 | Project structure | ⬜ |
+| A0 | Project structure | ✅ |
 | A1 | Explore the raw data | ✅ |
-| A2 | Transform: cleaning functions | ⬜ |
-| A3 | Load: schema with primary and foreign keys, into SQLite | ⬜ |
-| A4 | Incremental load: add orders month by month, safe to re-run | ⬜ |
+| A2 | Extract and transform | ✅ |
+| A3 | Schema with keys and rules; load into SQLite | ✅ |
+| A4 | Incremental load by month, safe to re-run | ✅ |
 | A5 | Automated data quality checks and logging | ⬜ |
 | A6 | One-command run | ⬜ |
 | A7 | Move to PostgreSQL + Docker | ⬜ |
 
-**Part B: Analysis (secondary goal)**: answer the 7 business questions with SQL. ⬜
+**Part B: Analysis (secondary goal):** answer the 7 business questions with SQL. 🔄
 
 ## What I Learned
 
