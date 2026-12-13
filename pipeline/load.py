@@ -1,12 +1,25 @@
-"""Load the cleaned tables into a SQLite database."""
+"""Load pizza data into SQLite, one month at a time.
+
+- The menu (pizza_types, pizzas) is loaded once, the first time.
+- Each month of orders is loaded once. load_log remembers which files
+  are done, so running this again skips them (idempotent).
+- Each month is one transaction: all of it goes in, or none of it.
+
+Run from the repo root:  py pipeline/load.py
+"""
 import sqlite3
+from datetime import datetime
 from pathlib import Path
+
+import pandas as pd
+
+from extract import extract
+from transform import transform, transform_orders
 
 DB_PATH = "data/pizza.db"
 SCHEMA_PATH = "sql/schema.sql"
+INCOMING_DIR = Path("data/incoming")
 
-# Parents before children, so every foreign key has something to point to.
-LOAD_ORDER = ["pizza_types", "pizzas", "orders", "order_details"]
 
 def connect(db_path=DB_PATH):
     con = sqlite3.connect(db_path)
@@ -14,45 +27,82 @@ def connect(db_path=DB_PATH):
     return con
 
 
-def reset_schema(con, schema_path=SCHEMA_PATH):
-    # Drop children before parents (the reverse of LOAD_ORDER).
-    for table in reversed(LOAD_ORDER):
-        con.execute(f"DROP TABLE IF EXISTS {table}")
-
+def create_tables(con, schema_path=SCHEMA_PATH):
+    # CREATE TABLE IF NOT EXISTS: makes missing tables, keeps existing data.
     schema_sql = Path(schema_path).read_text(encoding="utf-8")
     con.executescript(schema_sql)
 
 
-def to_db_format(name, df):
-    # SQLite has no date type: write datetimes as text in an explicit format.
-    if name == "orders":
-        df = df.copy()
-        df["order_datetime"] = df["order_datetime"].dt.strftime("%Y-%m-%d %H:%M:%S")
-    return df
+def insert_rows(con, table, df):
+    columns = ", ".join(df.columns)
+    placeholders = ", ".join("?" for _ in df.columns)
+    rows = df.itertuples(index=False, name=None)
+    con.executemany(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", rows)
 
 
-def load(clean, db_path=DB_PATH, schema_path=SCHEMA_PATH):
-    con = connect(db_path)
+def load_menu(con):
+    already = con.execute("SELECT COUNT(*) FROM pizza_types").fetchone()[0]
+    if already > 0:
+        print("menu: already loaded, skip")
+        return
+
+    clean = transform(extract())
+    with con:  # one transaction
+        insert_rows(con, "pizza_types", clean["pizza_types"])
+        insert_rows(con, "pizzas", clean["pizzas"])
+    print("menu: loaded")
+
+
+def is_loaded(con, file_name):
+    row = con.execute("SELECT 1 FROM load_log WHERE file_name = ?", (file_name,)).fetchone()
+    return row is not None
+
+
+def load_month(con, month):
+    orders_file = INCOMING_DIR / f"orders_{month}.csv"
+    details_file = INCOMING_DIR / f"order_details_{month}.csv"
+
+    if is_loaded(con, orders_file.name):
+        print(month, "already loaded, skip")
+        return
+
+    orders = transform_orders(pd.read_csv(orders_file))
+    orders["order_datetime"] = orders["order_datetime"].dt.strftime("%Y-%m-%d %H:%M:%S")
+    details = pd.read_csv(details_file)
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    with con:  # one transaction: commit if everything works, roll back if anything fails
+        insert_rows(con, "orders", orders)
+        insert_rows(con, "order_details", details)
+        con.execute(
+            "INSERT INTO load_log (file_name, loaded_at, row_count) VALUES (?, ?, ?)",
+            (orders_file.name, now, len(orders)),
+        )
+    print(month, "loaded:", len(orders), "orders,", len(details), "details")
+
+
+def find_months():
+    # orders_2015-01.csv -> "2015-01"
+    return sorted(path.stem.removeprefix("orders_") for path in INCOMING_DIR.glob("orders_*.csv"))
+
+
+def count_rows(con):
+    tables = ["pizza_types", "pizzas", "orders", "order_details", "load_log"]
+    return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
+
+
+def load():
+    con = connect()
     try:
-        reset_schema(con, schema_path)
-
-        for name in LOAD_ORDER:
-            df = to_db_format(name, clean[name])
-            # "append" keeps the tables from schema.sql.
-            df.to_sql(name, con, if_exists="append", index=False)
-
-        counts = {}
-        for name in LOAD_ORDER:
-            counts[name] = con.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
-        return counts
+        create_tables(con)
+        load_menu(con)
+        for month in find_months():
+            load_month(con, month)
+        return count_rows(con)
     finally:
         con.close()
 
 
 if __name__ == "__main__":
-    from extract import extract
-    from transform import transform
-
-    counts = load(transform(extract()))
-    for name, n in counts.items():
+    for name, n in load().items():
         print(name, n)
