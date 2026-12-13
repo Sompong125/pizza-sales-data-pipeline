@@ -26,3 +26,6 @@ Thumbs.db
 
 # Scratch notebook
 notebooks/scratch.ipynb
+
+# Monthly files made by tools/split_months.py
+data/incoming/*.csv
