@@ -5,6 +5,9 @@
   are done, so running this again skips them (idempotent).
 - Each month is one transaction: all of it goes in, or none of it.
 
+After loading, data quality checks run (pipeline/checks.py).
+Everything is logged to the screen and to logs/pipeline.log.
+
 Run from the repo root:  py pipeline/load.py
 """
 import sqlite3
@@ -13,8 +16,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from checks import CheckFailed, run_checks
 from extract import extract
+from log_setup import get_logger
 from transform import transform, transform_orders
+
+log = get_logger()
 
 DB_PATH = "data/pizza.db"
 SCHEMA_PATH = "sql/schema.sql"
@@ -43,14 +50,14 @@ def insert_rows(con, table, df):
 def load_menu(con):
     already = con.execute("SELECT COUNT(*) FROM pizza_types").fetchone()[0]
     if already > 0:
-        print("menu: already loaded, skip")
+        log.info("menu: already loaded, skip")
         return
 
     clean = transform(extract())
     with con:  # one transaction
         insert_rows(con, "pizza_types", clean["pizza_types"])
         insert_rows(con, "pizzas", clean["pizzas"])
-    print("menu: loaded")
+    log.info("menu: loaded")
 
 
 def is_loaded(con, file_name):
@@ -63,7 +70,7 @@ def load_month(con, month):
     details_file = INCOMING_DIR / f"order_details_{month}.csv"
 
     if is_loaded(con, orders_file.name):
-        print(month, "already loaded, skip")
+        log.info("%s already loaded, skip", month)
         return
 
     orders = transform_orders(pd.read_csv(orders_file))
@@ -78,7 +85,7 @@ def load_month(con, month):
             "INSERT INTO load_log (file_name, loaded_at, row_count) VALUES (?, ?, ?)",
             (orders_file.name, now, len(orders)),
         )
-    print(month, "loaded:", len(orders), "orders,", len(details), "details")
+    log.info("%s loaded: %d orders, %d details", month, len(orders), len(details))
 
 
 def find_months():
@@ -96,13 +103,24 @@ def load():
     try:
         create_tables(con)
         load_menu(con)
-        for month in find_months():
+        months = find_months()
+        if not months:
+            log.warning("no monthly files found in %s (run tools/split_months.py?)", INCOMING_DIR)
+        for month in months:
             load_month(con, month)
+        run_checks(con)
         return count_rows(con)
     finally:
         con.close()
 
 
 if __name__ == "__main__":
-    for name, n in load().items():
-        print(name, n)
+    log.info("pipeline started")
+    try:
+        counts = load()
+    except CheckFailed as error:
+        log.error("pipeline stopped: %s", error)
+        raise SystemExit(1)
+    for name, n in counts.items():
+        log.info("%s: %d rows", name, n)
+    log.info("pipeline finished")
