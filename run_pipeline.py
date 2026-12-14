@@ -3,7 +3,7 @@
 Usage (from anywhere):
     python run_pipeline.py            load new monthly files, then run checks
     python run_pipeline.py --split    first create monthly files from data/raw
-    python run_pipeline.py --reset    first delete data/pizza.db and start fresh
+    python run_pipeline.py --reset    first drop all tables and start fresh
 
 Flags can be combined:  python run_pipeline.py --reset --split
 """
@@ -28,24 +28,18 @@ log = get_logger()
 def parse_args():
     parser = argparse.ArgumentParser(description="Pizza sales data pipeline")
     parser.add_argument("--split", action="store_true", help="create monthly files from data/raw first")
-    parser.add_argument("--reset", action="store_true", help="delete the database and start fresh")
+    parser.add_argument("--reset", action="store_true", help="drop all tables and start fresh")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
 
-    if args.reset:
-        db = Path(load.DB_PATH)
-        if db.exists():
-            db.unlink()
-            log.info("reset: deleted %s", db)
-
     if args.split:
         log.info("split: creating monthly files in data/incoming")
         split_months()
 
-    return load.main()
+    return load.main(reset=args.reset)
 
 
 if __name__ == "__main__":

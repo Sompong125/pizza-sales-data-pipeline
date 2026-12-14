@@ -1,0 +1,20 @@
+# PostgreSQL database for the pizza pipeline.
+# Start:  docker compose up -d
+# Stop:   docker compose down        (data is kept in the pizza-data volume)
+# Wipe:   docker compose down -v     (deletes the data too)
+
+services:
+  db:
+    image: postgres:17
+    container_name: pizza-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - pizza-data:/var/lib/postgresql/data
+
+volumes:
+  pizza-data:

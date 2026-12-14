@@ -1,6 +1,7 @@
 """Data quality checks, run after every load.
 
 Each check returns a list of problems. An empty list means the check passed.
+Foreign keys are not checked here: PostgreSQL always enforces them on insert.
 """
 from log_setup import get_logger
 
@@ -14,14 +15,8 @@ class CheckFailed(Exception):
     pass
 
 
-def check_foreign_keys(con):
-    # 1. No row points to something that does not exist
-    rows = con.execute("PRAGMA foreign_key_check").fetchall()
-    return [f"table {table} row {rowid} points to missing {parent}" for table, rowid, parent, _ in rows]
-
-
 def check_orders_have_pizzas(con):
-    # 2. Every order has at least one order_details row
+    # 1. Every order has at least one order_details row
     rows = con.execute("""
         SELECT o.order_id
         FROM orders AS o
@@ -32,13 +27,13 @@ def check_orders_have_pizzas(con):
 
 
 def check_load_log_counts(con):
-    # 3. Orders per month match what load_log recorded
+    # 2. Orders per month match what load_log recorded
     logged = {
         file_name.removeprefix("orders_").removesuffix(".csv"): row_count
         for file_name, row_count in con.execute("SELECT file_name, row_count FROM load_log")
     }
     actual = dict(con.execute("""
-        SELECT substr(order_datetime, 1, 7) AS month, COUNT(*)
+        SELECT to_char(order_datetime, 'YYYY-MM') AS month, COUNT(*)
         FROM orders
         GROUP BY month
     """).fetchall())
@@ -51,17 +46,17 @@ def check_load_log_counts(con):
 
 
 def check_dates_in_range(con):
-    # 4. Every order date is inside the expected period
+    # 3. Every order date is inside the expected period
     rows = con.execute("""
         SELECT order_id, order_datetime
         FROM orders
-        WHERE order_datetime < ? OR order_datetime >= ?
+        WHERE order_datetime < %s OR order_datetime >= %s
     """, (EXPECTED_START, EXPECTED_END)).fetchall()
     return [f"order {order_id} has date {when}" for order_id, when in rows]
 
 
 def check_unsold_pizzas(con):
-    # 5. Menu items never sold (a warning, not an error)
+    # 4. Menu items never sold (a warning, not an error)
     rows = con.execute("""
         SELECT p.pizza_id
         FROM pizzas AS p
@@ -72,7 +67,6 @@ def check_unsold_pizzas(con):
 
 
 ERROR_CHECKS = [
-    ("foreign keys", check_foreign_keys),
     ("every order has pizzas", check_orders_have_pizzas),
     ("load_log counts", check_load_log_counts),
     ("dates in range", check_dates_in_range),

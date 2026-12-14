@@ -1,6 +1,6 @@
 # Pizza Sales Data Pipeline
 
-A data pipeline that loads a year of pizza restaurant sales into a SQLite database, one month at a time, then uses SQL to answer business questions for the restaurant.
+A data pipeline that loads a year of pizza restaurant sales into a PostgreSQL database (running in Docker), one month at a time, then uses SQL to answer business questions for the restaurant.
 
 > 🚧 **Work in progress.** This is a learning project. See [Project Status](#project-status).
 
@@ -8,7 +8,7 @@ A data pipeline that loads a year of pizza restaurant sales into a SQLite databa
 
 ```
 data/raw/pizzas.csv, pizza_types.csv ──────────────┐
-                                                    ├─► transform ─► load ─► SQLite (data/pizza.db) ─► SQL analysis
+                                                    ├─► transform ─► load ─► PostgreSQL (Docker) ─► SQL analysis
 data/incoming/orders_YYYY-MM.csv (one per month) ──┘                  │
                                                                       └─ load_log: which months are already loaded
 ```
@@ -22,7 +22,8 @@ data/incoming/orders_YYYY-MM.csv (one per month) ──┘                  │
 ## Tech Stack
 
 - **Python** (pandas) for extract and transform
-- **SQLite** as the database, **PostgreSQL + Docker** planned
+- **PostgreSQL 17** as the database, running in **Docker** (docker compose)
+- **psycopg** to connect Python to PostgreSQL
 - **SQL** for analysis
 - **Git / GitHub** with feature branches and pull requests
 
@@ -36,7 +37,7 @@ pizza-sales-data-pipeline/
 ├── pipeline/
 │   ├── extract.py      # read raw files
 │   ├── transform.py    # clean data
-│   ├── load.py         # load into SQLite month by month
+│   ├── load.py         # load into PostgreSQL month by month
 │   ├── checks.py       # data quality checks
 │   └── log_setup.py    # logging to screen and logs/pipeline.log
 ├── tools/
@@ -47,13 +48,24 @@ pizza-sales-data-pipeline/
 │   ├── 01_exploration.ipynb
 │   └── 02_analysis.ipynb
 ├── logs/               # pipeline.log (created when the pipeline runs)
+├── docker-compose.yml  # PostgreSQL container
+├── .env.example        # database settings template (copy to .env)
 ├── run_pipeline.py     # run everything with one command
 └── README.md
 ```
 
 ## How to Run
 
+Requires [Docker Desktop](https://www.docker.com/products/docker-desktop/) and Python 3.12.
+
 ```bash
+# 1. Database settings: copy the template, then set your own password in .env
+cp .env.example .env
+
+# 2. Start PostgreSQL in Docker
+docker compose up -d
+
+# 3. Install Python packages
 pip install -r requirements.txt
 
 # First run: create the monthly files and build the database
@@ -62,11 +74,21 @@ python run_pipeline.py --split
 # Later runs: load only new monthly files (already loaded months are skipped)
 python run_pipeline.py
 
-# Start again from an empty database
+# Start again from empty tables
 python run_pipeline.py --reset --split
 ```
 
-On Windows, use `py` instead of `python` if `python` does not run.
+On Windows, use `py` instead of `python` if `python` does not run, and `copy` instead of `cp`.
+
+`.env` holds the database password, so it is in `.gitignore` and never committed. Only `.env.example` (with a placeholder password) is in the repo.
+
+To look inside the database:
+
+```bash
+docker compose exec db psql -U pizza -d pizza -c "SELECT COUNT(*) FROM orders;"
+```
+
+Data is kept in a Docker volume, so it survives `docker compose down` and restarts.
 
 `run_pipeline.py` works from any folder. It exits with code 1 if a data quality check fails, so a scheduler can tell that the run failed.
 
@@ -74,9 +96,10 @@ On Windows, use `py` instead of `python` if `python` does not run.
 
 After every load, `pipeline/checks.py` checks the database. If any **error** check fails, the pipeline stops.
 
+Foreign keys do not need a separate check: PostgreSQL rejects a row that points to a missing order or pizza at insert time, and the whole month is rolled back.
+
 | Check | Level |
 |---|---|
-| No row points to a missing order or pizza (foreign keys) | Error |
 | Every order has at least one pizza | Error |
 | Orders per month match the counts recorded in `load_log` | Error |
 | Every order date is inside 2015 | Error |
@@ -86,7 +109,7 @@ After every load, `pipeline/checks.py` checks the database. If any **error** che
 Every run is logged to the screen and to `logs/pipeline.log` with time and level:
 
 ```
-2026-12-14 22:00:30 INFO    check passed: foreign keys
+2026-12-14 22:00:30 INFO    check passed: dates in range
 2026-12-14 22:00:30 ERROR   check failed: every order has pizzas (1 problems)
 2026-12-14 22:00:30 ERROR   pipeline stopped: 3 data quality checks failed
 ```
@@ -110,11 +133,10 @@ load_log (file_name PK, loaded_at, row_count)
 
 Design choices:
 
-- **`STRICT` tables:** SQLite rejects values of the wrong type.
-- **Foreign keys are enforced** (`PRAGMA foreign_keys = ON`): an order line cannot point to a pizza or order that does not exist.
+- **Real types:** `order_datetime` and `loaded_at` are `TIMESTAMP`, so a value that is not a date is rejected.
+- **Foreign keys are enforced:** an order line cannot point to a pizza or order that does not exist.
 - **`CHECK` rules:** `size` must be S, M, L, XL or XXL; `category` must be one of four; `quantity` and `price_cents` must be greater than 0.
 - **Money is stored in cents** (`price_cents`, an integer) to avoid floating-point rounding errors when adding up revenue.
-- **Dates are stored as text** in `YYYY-MM-DD HH:MM:SS` format, which sorts correctly and works with SQLite date functions.
 
 ## Data Source
 
@@ -177,11 +199,11 @@ Issues found while exploring the raw data, and how the pipeline handles them:
 | A0 | Project structure | ✅ |
 | A1 | Explore the raw data | ✅ |
 | A2 | Extract and transform | ✅ |
-| A3 | Schema with keys and rules; load into SQLite | ✅ |
+| A3 | Schema with keys and rules; load into SQLite (first version) | ✅ |
 | A4 | Incremental load by month, safe to re-run | ✅ |
 | A5 | Automated data quality checks and logging | ✅ |
 | A6 | One-command run | ✅ |
-| A7 | Move to PostgreSQL + Docker | ⬜ |
+| A7 | Move to PostgreSQL + Docker | ✅ |
 
 **Part B: Analysis (secondary goal):** answer the 7 business questions with SQL. 🔄
 
