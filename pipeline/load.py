@@ -114,13 +114,18 @@ def load():
         con.close()
 
 
-if __name__ == "__main__":
+def main():
     log.info("pipeline started")
     try:
         counts = load()
     except CheckFailed as error:
         log.error("pipeline stopped: %s", error)
-        raise SystemExit(1)
+        return 1
     for name, n in counts.items():
         log.info("%s: %d rows", name, n)
     log.info("pipeline finished")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

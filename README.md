@@ -17,6 +17,7 @@ data/incoming/orders_YYYY-MM.csv (one per month) ──┘                  │
 - **Orders** arrive as one file per month. Each month is loaded once and recorded in `load_log`.
 - **Re-running is safe:** months already in `load_log` are skipped, so data is never duplicated.
 - **Each month is one transaction:** either the whole month is loaded, or none of it.
+- **After loading, data quality checks run.** If one fails, the pipeline stops with an error.
 
 ## Tech Stack
 
@@ -36,7 +37,8 @@ pizza-sales-data-pipeline/
 │   ├── extract.py      # read raw files
 │   ├── transform.py    # clean data
 │   ├── load.py         # load into SQLite month by month
-│   └── checks.py       # data quality checks (planned)
+│   ├── checks.py       # data quality checks
+│   └── log_setup.py    # logging to screen and logs/pipeline.log
 ├── tools/
 │   └── split_months.py # split the yearly orders into monthly files
 ├── sql/
@@ -44,27 +46,50 @@ pizza-sales-data-pipeline/
 ├── notebooks/
 │   ├── 01_exploration.ipynb
 │   └── 02_analysis.ipynb
+├── logs/               # pipeline.log (created when the pipeline runs)
+├── run_pipeline.py     # run everything with one command
 └── README.md
 ```
 
 ## How to Run
 
-Run all commands from the project root.
-
 ```bash
 pip install -r requirements.txt
 
-# 1. Create the monthly order files in data/incoming/
-python tools/split_months.py
+# First run: create the monthly files and build the database
+python run_pipeline.py --split
 
-# 2. Load everything into data/pizza.db
-python pipeline/load.py
+# Later runs: load only new monthly files (already loaded months are skipped)
+python run_pipeline.py
 
-# 3. Run it again: every month is skipped, nothing is duplicated
-python pipeline/load.py
+# Start again from an empty database
+python run_pipeline.py --reset --split
 ```
 
 On Windows, use `py` instead of `python` if `python` does not run.
+
+`run_pipeline.py` works from any folder. It exits with code 1 if a data quality check fails, so a scheduler can tell that the run failed.
+
+## Data Quality Checks and Logging
+
+After every load, `pipeline/checks.py` checks the database. If any **error** check fails, the pipeline stops.
+
+| Check | Level |
+|---|---|
+| No row points to a missing order or pizza (foreign keys) | Error |
+| Every order has at least one pizza | Error |
+| Orders per month match the counts recorded in `load_log` | Error |
+| Every order date is inside 2015 | Error |
+| Menu items that were never sold | Warning |
+| No monthly files found in `data/incoming/` | Warning |
+
+Every run is logged to the screen and to `logs/pipeline.log` with time and level:
+
+```
+2026-12-14 22:00:30 INFO    check passed: foreign keys
+2026-12-14 22:00:30 ERROR   check failed: every order has pizzas (1 problems)
+2026-12-14 22:00:30 ERROR   pipeline stopped: 3 data quality checks failed
+```
 
 ## Database Schema
 
@@ -154,8 +179,8 @@ Issues found while exploring the raw data, and how the pipeline handles them:
 | A2 | Extract and transform | ✅ |
 | A3 | Schema with keys and rules; load into SQLite | ✅ |
 | A4 | Incremental load by month, safe to re-run | ✅ |
-| A5 | Automated data quality checks and logging | ⬜ |
-| A6 | One-command run | ⬜ |
+| A5 | Automated data quality checks and logging | ✅ |
+| A6 | One-command run | ✅ |
 | A7 | Move to PostgreSQL + Docker | ⬜ |
 
 **Part B: Analysis (secondary goal):** answer the 7 business questions with SQL. 🔄
